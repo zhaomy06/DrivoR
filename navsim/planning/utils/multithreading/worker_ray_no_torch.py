@@ -12,6 +12,8 @@ from nuplan.planning.utils.multithreading.worker_pool import Task, WorkerPool, W
 
 logger = logging.getLogger(__name__)
 
+RAY_ADDRESS_ENV = "NAVSIM_RAY_ADDRESS"
+
 # Silent botocore which is polluting the terminal because of serialization and deserialization
 # with following message: INFO:botocore.credentials:Credentials found in config file: ~/.aws/config
 logging.getLogger("botocore").setLevel(logging.WARNING)
@@ -51,7 +53,12 @@ def initialize_ray(
         logger.info("Not using GPU in ray")
 
     # Find a way in how the ray should be initialized
-    if master_node_ip and use_distributed:
+    inherited_ray_address = os.getenv(RAY_ADDRESS_ENV)
+    if inherited_ray_address:
+        logger.info(f"Connecting to existing local Ray cluster at: {inherited_ray_address}")
+        ray.init(address=inherited_ray_address, log_to_driver=log_to_driver)
+        number_of_nodes = 1
+    elif master_node_ip and use_distributed:
         # Connect to ray remotely to node ip
         logger.info(f"Connecting to cluster at: {master_node_ip}!")
         ray.init(address=f"ray://{master_node_ip}:10001", local_mode=local_mode, log_to_driver=log_to_driver)
@@ -81,6 +88,7 @@ def initialize_ray(
             local_mode=local_mode,
             log_to_driver=log_to_driver,
         )
+        os.environ[RAY_ADDRESS_ENV] = ray.get_runtime_context().gcs_address
 
     return WorkerResources(
         number_of_nodes=number_of_nodes,
@@ -98,6 +106,7 @@ class RayDistributedNoTorch(WorkerPool):
         self,
         master_node_ip: Optional[str] = None,
         threads_per_node: Optional[int] = None,
+        cluster_threads_per_node: Optional[int] = None,
         debug_mode: bool = False,
         log_to_driver: bool = True,
         output_dir: Optional[Union[str, Path]] = None,
@@ -107,7 +116,8 @@ class RayDistributedNoTorch(WorkerPool):
         """
         Initialize ray worker.
         :param master_node_ip: if available, ray will connect to remote cluster.
-        :param threads_per_node: Number of threads to use per node.
+        :param threads_per_node: Number of map chunks to submit per node from this process.
+        :param cluster_threads_per_node: Total CPUs advertised by a locally created Ray cluster.
         :param debug_mode: If true, the code will be executed serially. This
             is useful for debugging.
         :param log_to_driver: If true, the output from all of the worker
@@ -118,6 +128,7 @@ class RayDistributedNoTorch(WorkerPool):
         """
         self._master_node_ip = master_node_ip
         self._threads_per_node = threads_per_node
+        self._cluster_threads_per_node = cluster_threads_per_node or threads_per_node
         self._local_mode = debug_mode
         self._log_to_driver = log_to_driver
         self._log_dir: Optional[Path] = Path(output_dir) / (logs_subdir or "") if output_dir is not None else None
@@ -134,12 +145,19 @@ class RayDistributedNoTorch(WorkerPool):
             logger.warning("Ray is running, we will shut it down before starting again!")
             ray.shutdown()
 
-        return initialize_ray(
+        resources = initialize_ray(
             master_node_ip=self._master_node_ip,
-            threads_per_node=self._threads_per_node,
+            threads_per_node=self._cluster_threads_per_node,
             local_mode=self._local_mode,
             log_to_driver=self._log_to_driver,
             use_distributed=self._use_distributed,
+        )
+        if self._threads_per_node is None:
+            return resources
+        return WorkerResources(
+            number_of_nodes=resources.number_of_nodes,
+            number_of_cpus_per_node=self._threads_per_node,
+            number_of_gpus_per_node=resources.number_of_gpus_per_node,
         )
 
     def shutdown(self) -> None:

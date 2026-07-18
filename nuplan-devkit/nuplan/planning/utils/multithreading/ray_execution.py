@@ -2,7 +2,7 @@ import logging
 import traceback
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple, cast
 from uuid import uuid1
 import os
 import ray
@@ -11,6 +11,9 @@ from ray.remote_function import RemoteFunction
 from tqdm import tqdm
 
 from nuplan.planning.utils.multithreading.worker_pool import Task
+
+
+_REMOTE_FUNCTION_CACHE: Dict[Tuple[Callable[..., Any], Optional[Path], Any, Any], RemoteFunction] = {}
 
 
 def _ray_object_iterator(initial_ids: List[ray.ObjectRef]) -> Iterator[Tuple[ray.ObjectRef, Any]]:
@@ -67,6 +70,18 @@ def wrap_function(fn: Callable[..., Any], log_dir: Optional[Path] = None) -> Cal
     return wrapped_fn
 
 
+def _get_remote_function(task: Task, fn: Callable[..., Any], log_dir: Optional[Path]) -> RemoteFunction:
+    """Create a Ray remote function once per callable and resource configuration."""
+    cache_key = (fn, log_dir, task.num_gpus, task.num_cpus)
+    remote_fn = _REMOTE_FUNCTION_CACHE.get(cache_key)
+    if remote_fn is None:
+        remote_fn = ray.remote(wrap_function(fn, log_dir=log_dir)).options(
+            num_gpus=task.num_gpus, num_cpus=task.num_cpus
+        )
+        _REMOTE_FUNCTION_CACHE[cache_key] = remote_fn
+    return remote_fn
+
+
 def _ray_map_items(task: Task, *item_lists: Iterable[List[Any]], log_dir: Optional[Path] = None) -> List[Any]:
     """
     Map each item of a list of arguments to a callable and executes in parallel.
@@ -85,12 +100,10 @@ def _ray_map_items(task: Task, *item_lists: Iterable[List[Any]], log_dir: Option
     if isinstance(fn, partial):
         _, _, pack = fn.__reduce__()  # type: ignore
         fn, _, args, _ = pack
-        fn = wrap_function(fn, log_dir=log_dir)
-        remote_fn: RemoteFunction = ray.remote(fn).options(num_gpus=task.num_gpus, num_cpus=task.num_cpus)
+        remote_fn = _get_remote_function(task, fn, log_dir)
         object_ids = [remote_fn.remote(*items, **args) for items in zip(*item_lists)]
     else:
-        fn = wrap_function(fn, log_dir=log_dir)
-        remote_fn = ray.remote(fn).options(num_gpus=task.num_gpus, num_cpus=task.num_cpus)
+        remote_fn = _get_remote_function(task, fn, log_dir)
         object_ids = [remote_fn.remote(*items) for items in zip(*item_lists)]
 
     # Create ordered map to track order of objects inserted in the queue

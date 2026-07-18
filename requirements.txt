@@ -39,6 +39,8 @@ tqdm  # Used widely
 ujson  # Used in serialiation_callback.py
 
 pytorch-lightning==2.4.0
+swanlab==0.4.12
+peewee==3.19.0
 # tensorboard==2.19.0
 # # protobuf==4.25.3
 

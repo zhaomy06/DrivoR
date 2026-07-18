@@ -5,6 +5,7 @@ from nuplan.planning.simulation.trajectory.trajectory_sampling import Trajectory
 import lzma
 import pickle
 from navsim.evaluate.pdm_score import transform_trajectory, get_trajectory_as_array
+from navsim.common.dataloader import _MetricCacheUnpickler
 from navsim.common.dataclasses import Trajectory
 from navsim.planning.simulation.planner.pdm_planner.utils.pdm_enums import (
     MultiMetricIndex,
@@ -28,7 +29,7 @@ def get_scores(args):
 def get_sub_score( metric_cache,poses,test):
 
     with lzma.open(metric_cache, "rb") as f:
-        metric_cache = pickle.load(f)
+        metric_cache = _MetricCacheUnpickler(f).load()
 
     initial_ego_state = metric_cache.ego_state
 

@@ -12,6 +12,19 @@ from navsim.common.dataclasses import AgentInput, Scene, SceneFilter, SensorConf
 from navsim.planning.metric_caching.metric_cache import MetricCache
 
 
+class _MetricCacheUnpickler(pickle.Unpickler):
+    """Load metric caches serialized with either NumPy 1.x or 2.x."""
+
+    _NUMPY_MODULE_ALIASES = {
+        "numpy._core": "numpy.core",
+        "numpy._core.multiarray": "numpy.core.multiarray",
+        "numpy._core.numeric": "numpy.core.numeric",
+    }
+
+    def find_class(self, module: str, name: str) -> Any:
+        return super().find_class(self._NUMPY_MODULE_ALIASES.get(module, module), name)
+
+
 def filter_scenes(data_path: Path, scene_filter: SceneFilter) -> Dict[str, List[Dict[str, Any]]]:
     """
     Load a set of scenes from dataset, while applying scene filter configuration.
@@ -20,28 +33,29 @@ def filter_scenes(data_path: Path, scene_filter: SceneFilter) -> Dict[str, List[
     :return: dictionary of raw logs format
     """
 
-    def split_list(input_list: List[Any], num_frames: int, frame_interval: int) -> List[List[Any]]:
+    def split_list(
+        input_list: List[Dict[str, Any]], num_frames: int, frame_interval: int
+    ) -> List[List[Dict[str, Any]]]:
         """Helper function to split frame list according to sampling specification."""
         return [input_list[i : i + num_frames] for i in range(0, len(input_list), frame_interval)]
 
-    filtered_scenes: Dict[str, Scene] = {}
+    filtered_scenes: Dict[str, List[Dict[str, Any]]] = {}
     stop_loading: bool = False
+    frame_interval = scene_filter.frame_interval
+    assert frame_interval is not None
 
     # filter logs
     log_files = list(data_path.iterdir())
     if scene_filter.log_names is not None:
         log_files = [log_file for log_file in log_files if log_file.name.replace(".pkl", "") in scene_filter.log_names]
 
-    if scene_filter.tokens is not None:
-        filter_tokens = True
-        tokens = set(scene_filter.tokens)
-    else:
-        filter_tokens = False
+    filter_tokens = scene_filter.tokens is not None
+    tokens = set(scene_filter.tokens or [])
 
     for log_pickle_path in tqdm(log_files, desc="Loading logs"):
 
-        scene_dict_list = pickle.load(open(log_pickle_path, "rb"))
-        for frame_list in split_list(scene_dict_list, scene_filter.num_frames, scene_filter.frame_interval):
+        scene_dict_list: List[Dict[str, Any]] = pickle.load(open(log_pickle_path, "rb"))
+        for frame_list in split_list(scene_dict_list, scene_filter.num_frames, frame_interval):
             # Filter scenes which are too short
             if len(frame_list) < scene_filter.num_frames:
                 continue
@@ -75,12 +89,16 @@ def filter_scenes_synthetic(data_path: Path, scene_filter: SceneFilter, sensor_b
     :return: dictionary of raw logs format
     """
 
-    def split_list(input_list: List[Any], num_frames: int, frame_interval: int) -> List[List[Any]]:
+    def split_list(
+        input_list: List[Dict[str, Any]], num_frames: int, frame_interval: int
+    ) -> List[List[Dict[str, Any]]]:
         """Helper function to split frame list according to sampling specification."""
         return [input_list[i : i + num_frames] for i in range(0, len(input_list), frame_interval)]
 
-    filtered_scenes: Dict[str, Scene] = {}
+    filtered_scenes: Dict[str, List[Dict[str, Any]]] = {}
     stop_loading: bool = False
+    frame_interval = scene_filter.frame_interval
+    assert frame_interval is not None
     if sensor_blobs_path is not None and Path(sensor_blobs_path / "invalid_tokens.yaml").exists():
         with open(sensor_blobs_path / "invalid_tokens.yaml", "r") as f:
             invalid_tokens = yaml.safe_load(f)["invalid_tokens"]
@@ -93,16 +111,13 @@ def filter_scenes_synthetic(data_path: Path, scene_filter: SceneFilter, sensor_b
     if scene_filter.log_names is not None:
         log_files = [log_file for log_file in log_files if log_file.name.replace(".pkl", "") in scene_filter.log_names]
 
-    if scene_filter.tokens is not None:
-        filter_tokens = True
-        tokens = set(scene_filter.tokens)
-    else:
-        filter_tokens = False
+    filter_tokens = scene_filter.tokens is not None
+    tokens = set(scene_filter.tokens or [])
 
     for log_pickle_path in tqdm(log_files, desc="Loading logs"):
 
-        scene_dict_list = pickle.load(open(log_pickle_path, "rb"))
-        for frame_list in split_list(scene_dict_list, scene_filter.num_frames, scene_filter.frame_interval):
+        scene_dict_list: List[Dict[str, Any]] = pickle.load(open(log_pickle_path, "rb"))
+        for frame_list in split_list(scene_dict_list, scene_filter.num_frames, frame_interval):
             # Filter scenes which are too short
             if len(frame_list) < scene_filter.num_frames:
                 continue
@@ -269,13 +284,29 @@ class MetricCacheLoader:
         metadata_dir = cache_path / "metadata"
         metadata_file = [file for file in metadata_dir.iterdir() if ".csv" in str(file)][0]
         with open(str(metadata_file), "r") as f:
-            cache_paths = f.read().splitlines()[1:]
-        metric_cache_dict = {cache_path.split("/")[-2]: cache_path for cache_path in cache_paths}
+            cache_paths = [
+                self._resolve_cache_path(cache_path, Path(path))
+                for path in f.read().splitlines()[1:]
+            ]
+        metric_cache_dict = {cache_path.parent.name: cache_path for cache_path in cache_paths}
 
 
         # print("Path(cfg.metric_cache_path) ", metric_cache_dict)
         # assert False
         return metric_cache_dict
+
+    @staticmethod
+    def _resolve_cache_path(cache_root: Path, metadata_path: Path) -> Path:
+        if metadata_path.is_file():
+            return metadata_path
+
+        path_parts = metadata_path.parts
+        if cache_root.name not in path_parts:
+            return metadata_path
+
+        cache_directory_index = path_parts.index(cache_root.name)
+        relocated_path = cache_root.joinpath(*path_parts[cache_directory_index + 1 :])
+        return relocated_path if relocated_path.is_file() else metadata_path
 
     @property
     def tokens(self) -> List[str]:
@@ -304,7 +335,7 @@ class MetricCacheLoader:
         :return: metric cache dataclass
         """
         with lzma.open(self.metric_cache_paths[token], "rb") as f:
-            metric_cache: MetricCache = pickle.load(f)
+            metric_cache: MetricCache = _MetricCacheUnpickler(f).load()
         return metric_cache
 
     def to_pickle(self, path: Path) -> None:

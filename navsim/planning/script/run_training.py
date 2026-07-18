@@ -9,7 +9,7 @@ from datetime import datetime
 import hydra
 import numpy as np
 from hydra.utils import instantiate
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from torch.utils.data import DataLoader
 import torch.distributed as dist
 import pytorch_lightning as pl
@@ -27,6 +27,38 @@ CONFIG_NAME = "default_training"
 
 def dist_ready():
     return dist.is_available() and dist.is_initialized()
+
+
+def build_logger(cfg: DictConfig):
+    if not cfg.swanlab.enabled:
+        return True
+
+    from swanlab.integration.pytorch_lightning import SwanLabLogger
+
+    run_config = {
+        "experiment_name": cfg.experiment_name,
+        "seed": cfg.seed,
+        "max_epochs": cfg.trainer.params.max_epochs,
+        "precision": cfg.trainer.params.precision,
+        "batch_size_per_gpu": cfg.dataloader.params.batch_size,
+        "num_gpus": cfg.agent.num_gpus,
+        "optimizer": OmegaConf.to_container(cfg.agent.lr_args, resolve=True),
+        "scheduler": OmegaConf.to_container(cfg.agent.scheduler_args, resolve=True),
+        "agent_config": OmegaConf.to_container(cfg.agent.config, resolve=True),
+        "loss_config": OmegaConf.to_container(cfg.agent.loss, resolve=True),
+    }
+
+    return SwanLabLogger(
+        project=cfg.swanlab.project,
+        workspace=cfg.swanlab.workspace,
+        experiment_name=cfg.swanlab.experiment_name,
+        description=cfg.swanlab.description,
+        mode=cfg.swanlab.mode,
+        logdir=cfg.swanlab.save_dir,
+        save_dir=cfg.swanlab.save_dir,
+        config=run_config,
+    )
+
 
 def build_datasets(cfg: DictConfig, agent: AbstractAgent) -> Tuple[Dataset, Dataset]:
     """
@@ -151,14 +183,18 @@ def main(cfg: DictConfig) -> None:
         return latest_file
 
 
-    if cfg.train_ckpt_path is None:
+    if cfg.train_ckpt_path is None and cfg.auto_resume:
         # Pattern to match all .ckpt files in the base_path recursively
         search_pattern = "/".join(str(cfg.output_dir).split("/")[:-1]) + "/*/lightning_logs/version_*/checkpoints/" + '*.ckpt'
         print("/".join(str(cfg.output_dir).split("/")[:-1]))
         print("search_pattern ", search_pattern)
         cfg.train_ckpt_path = find_latest_checkpoint(search_pattern)
         print("cfg.train_ckpt_path ", cfg.train_ckpt_path)
-    trainer = pl.Trainer(**cfg.trainer.params, callbacks=agent.get_training_callbacks())
+    trainer = pl.Trainer(
+        **cfg.trainer.params,
+        callbacks=agent.get_training_callbacks(),
+        logger=build_logger(cfg),
+    )
 
     if cfg.validation_run:
         logger.info("Starting Validation")

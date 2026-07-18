@@ -13,3 +13,10 @@ __pycache__/
 /carla/
 *egg*
 .DS_Store
+/exp_train
+/exp_val
+/checkpoints
+/assets
+/swanlog
+/scripts
+/nuplan-devkit

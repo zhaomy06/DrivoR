@@ -22,6 +22,15 @@ experiment_name: drivoR
 seed: 0 
 validation_run: false
 
+swanlab:
+  enabled: false
+  project: DrivoR
+  workspace: null
+  experiment_name: ${experiment_name}
+  description: null
+  mode: cloud
+  save_dir: ${output_dir}/swanlab
+
 dataloader:
   params:
     batch_size: 64 #number of samples per batch
@@ -53,3 +62,4 @@ trainer:
     default_root_dir: ${output_dir}
 
 train_ckpt_path: null
+auto_resume: true

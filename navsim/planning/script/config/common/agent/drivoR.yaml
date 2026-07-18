@@ -113,6 +113,8 @@ loss:
 
 
 checkpoint_path: ''
+checkpoint_dir: ${output_dir}/checkpoints
+checkpoint_every_n_epochs: 0
 lr_args: 
   name: AdamW
   base_lr: 5e-4
